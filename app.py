@@ -191,6 +191,84 @@ else:
 
 st.markdown('---')
 
+# -----------------------------
+# Portfolio allocation & strategy
+# -----------------------------
+st.header('Portfolio Allocation & Strategy')
+
+# simple sector mapping for known tickers (editable)
+sector_map = {
+    'RELIANCE.NS': 'Energy',
+    'HDFCBANK.NS': 'Financials',
+    'TCS.NS': 'Information Technology',
+    'SUNPHARMA.NS': 'Healthcare',
+    'HINDUNILVR.NS': 'Consumer Staples',
+    'MARUTI.NS': 'Consumer Discretionary'
+}
+
+# available tickers (from forecast)
+all_tickers = sorted(forecast_long['ticker'].dropna().unique())
+
+st.markdown('Adjust portfolio weights and inspect allocation. We compute a portfolio-level forecast by weighting each ticker forecast using the selected model.')
+
+with st.form('weights_form'):
+    cols = st.columns(len(all_tickers))
+    weights = {}
+    for i, t in enumerate(all_tickers):
+        with cols[i]:
+            weights[t] = st.number_input(label=t, min_value=0.0, max_value=1.0, value=round(1.0/len(all_tickers), 3), step=0.01, key=f'w_{t}')
+    submitted = st.form_submit_button('Apply weights')
+
+if not submitted:
+    # use defaults (equal weights)
+    weights = {t: round(1.0/len(all_tickers), 3) for t in all_tickers}
+
+# normalize weights to sum to 1 if their sum > 0
+totw = sum(weights.values())
+if totw > 0:
+    weights = {k: v/totw for k, v in weights.items()}
+
+# show allocation charts
+alloc_df = pd.DataFrame({'ticker': list(weights.keys()), 'weight': list(weights.values())})
+alloc_df['sector'] = alloc_df['ticker'].map(sector_map).fillna('Other')
+
+col_a, col_b = st.columns([1,1])
+with col_a:
+    fig_alloc = px.pie(alloc_df, names='ticker', values='weight', title='Portfolio Allocation (by weight)')
+    st.plotly_chart(fig_alloc, use_container_width=True)
+with col_b:
+    fig_alloc_bar = px.bar(alloc_df.sort_values('weight', ascending=False), x='ticker', y='weight', color='sector', title='Allocation by Ticker (bar)')
+    st.plotly_chart(fig_alloc_bar, use_container_width=True)
+
+# Choose model to aggregate for portfolio forecast
+selected_model_for_portfolio = st.selectbox('Model to aggregate (portfolio forecast)', options=sorted(forecast_long['model'].dropna().unique()), index=0)
+
+# Build portfolio forecast series
+pf = forecast_long[(forecast_long['model'] == selected_model_for_portfolio) & (forecast_long['ticker'].isin(all_tickers))]
+if not pf.empty:
+    # pivot to wide: Date x ticker
+    pf_wide = pf.pivot(index='Date', columns='ticker', values='value')
+    # align to selected tickers
+    pf_wide = pf_wide.reindex(columns=all_tickers)
+    # multiply by weights
+    weight_series = pd.Series(weights)
+    # fill missing with NaN then treat as zero contribution
+    pf_wide = pf_wide.fillna(0)
+    portfolio_series = (pf_wide * weight_series).sum(axis=1)
+    # show portfolio forecast plot
+    fig_pf = px.line(x=portfolio_series.index, y=portfolio_series.values, labels={'x': 'Date', 'y': 'Portfolio Forecast'}, title=f'Portfolio Forecast ({selected_model_for_portfolio})')
+    st.plotly_chart(fig_pf, use_container_width=True)
+    # show expected numeric KPIs
+    latest_pf = portfolio_series.sort_index().iloc[-1]
+    st.metric('Portfolio expected (latest)', f'{latest_pf:,.2f}')
+    # downloadable CSV
+    out_df = pd.DataFrame({'Date': portfolio_series.index, 'portfolio_forecast': portfolio_series.values})
+    st.download_button('Download portfolio forecast', data=out_df.to_csv(index=False).encode('utf-8'), file_name='portfolio_forecast.csv', mime='text/csv')
+else:
+    st.info('Not enough forecast data to compute portfolio forecast for the selected model.')
+
+st.markdown('---')
+
 st.header('Volatility Trend')
 if vol.empty:
     st.warning('Volatility data not available or could not be parsed.')
